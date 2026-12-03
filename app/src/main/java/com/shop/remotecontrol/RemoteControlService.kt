@@ -13,7 +13,13 @@ import androidx.core.app.NotificationCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.database.*
+import org.json.JSONArray
+import org.json.JSONObject
 import org.webrtc.*
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 
 class RemoteControlService : Service() {
 
@@ -22,10 +28,15 @@ class RemoteControlService : Service() {
         const val CHANNEL_ID = "RemoteControlChannel"
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
+
+        // Thông tin Cloudflare TURN của bạn
+        private const val CF_TURN_TOKEN_ID = "6e9d5b5cb508a8d99b5f74705f3ae87d"
+        private const val CF_TURN_API_TOKEN = "c59dd979a4d692bda6f78e85c77037275922a1abcff19f428948050abc2303b6"
     }
 
     private var dbRef: DatabaseReference? = null
     private var commandListener: ChildEventListener? = null
+    private val networkExecutor = Executors.newSingleThreadExecutor()
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -79,7 +90,6 @@ class RemoteControlService : Service() {
         manager.notify(101, buildNotification(msg))
     }
 
-    // Tính độ phân giải quay màn hình giữ nguyên 100% tỷ lệ vật lý thực tế của từng máy
     private fun getProportionalCaptureSize(): Pair<Int, Int> {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val (realW, realH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -93,10 +103,75 @@ class RemoteControlService : Service() {
         }
 
         val targetW = 540
-        // Tính chiều cao theo đúng tỷ lệ gốc và làm tròn thành số chẵn cho encoder H264/VP8
         val rawTargetH = (targetW.toFloat() * realH / realW).toInt()
         val targetH = if (rawTargetH % 2 == 0) rawTargetH else rawTargetH + 1
         return Pair(targetW, targetH)
+    }
+
+    // Gọi API Cloudflare để lấy bộ ICE/TURN Servers mới nhất (hiệu lực 24h)
+    private fun fetchCloudflareIceServers(): Pair<List<PeerConnection.IceServer>, List>> {
+        val rtcIceServers = mutableListOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+        )
+        val webIceList = mutableListOf>(
+            mapOf("urls" to "stun:stun.l.google.com:19302")
+        )
+
+        try {
+            val url = URL("https://rtc.live.cloudflare.com/v1/turn/keys/$CF_TURN_TOKEN_ID/credentials/generate-ice-servers")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Authorization", "Bearer $CF_TURN_API_TOKEN")
+                setRequestProperty("Content-Type", "application/json")
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
+            }
+
+            OutputStreamWriter(conn.outputStream).use { writer ->
+                writer.write("""{"ttl": 86400}""")
+                writer.flush()
+            }
+
+            if (conn.responseCode in 200..299) {
+                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(responseText)
+                val iceArray = json.optJSONArray("iceServers") ?: JSONArray()
+
+                for (i in 0 until iceArray.length()) {
+                    val item = iceArray.getJSONObject(i)
+                    val username = item.optString("username", "")
+                    val credential = item.optString("credential", "")
+                    val urlsField = item.opt("urls")
+
+                    val urlList = mutableListOf<String>()
+                    if (urlsField is JSONArray) {
+                        for (j in 0 until urlsField.length()) {
+                            urlList.add(urlsField.getString(j))
+                        }
+                    } else if (urlsField is String) {
+                        urlList.add(urlsField)
+                    }
+
+                    if (urlList.isNotEmpty()) {
+                        val builder = PeerConnection.IceServer.builder(urlList)
+                        if (username.isNotEmpty()) builder.setUsername(username)
+                        if (credential.isNotEmpty()) builder.setPassword(credential)
+                        rtcIceServers.add(builder.createIceServer())
+
+                        val webMap = mutableMapOf<String, Any>("urls" to urlList)
+                        if (username.isNotEmpty()) webMap["username"] = username
+                        if (credential.isNotEmpty()) webMap["credential"] = credential
+                        webIceList.add(webMap)
+                    }
+                }
+            }
+            conn.disconnect()
+        } catch (e: Exception) {
+            updateNotification("Lỗi lấy TURN Cloudflare: ${e.message}")
+        }
+
+        return Pair(rtcIceServers, webIceList)
     }
 
     private fun connectFirebase() {
@@ -212,92 +287,84 @@ class RemoteControlService : Service() {
             return
         }
 
-        try {
-            updateNotification("Đang kết nối hình ảnh...")
+        updateNotification("Đang xin khóa TURN Cloudflare...")
 
-            val iceServers = listOf(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-                    .setUsername("openrelayproject")
-                    .setPassword("openrelayproject")
-                    .createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-                    .setUsername("openrelayproject")
-                    .setPassword("openrelayproject")
-                    .createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-                    .setUsername("openrelayproject")
-                    .setPassword("openrelayproject")
-                    .createIceServer()
-            )
-            val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
-                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            }
+        // Chạy luồng mạng nền để xin credentials từ Cloudflare trước khi dựng WebRTC
+        networkExecutor.execute {
+            try {
+                val (rtcIceServers, webIceList) = fetchCloudflareIceServers()
+                updateNotification("Đang kết nối hình ảnh...")
 
-            peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
-                override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (candidate != null) {
-                        val map = mapOf(
-                            "type" to "ice_candidate",
-                            "candidate" to mapOf(
-                                "sdpMid" to candidate.sdpMid,
-                                "sdpMLineIndex" to candidate.sdpMLineIndex,
-                                "candidate" to candidate.sdp
-                            )
-                        )
-                        dbRef?.child("to_web")?.push()?.setValue(map)
-                    }
+                val rtcConfig = PeerConnection.RTCConfiguration(rtcIceServers).apply {
+                    sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 }
-                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                    updateNotification("WebRTC: ${state?.name}")
-                }
-                override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
-                override fun onIceConnectionReceivingChange(p0: Boolean) {}
-                override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
-                override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
-                override fun onAddStream(p0: MediaStream?) {}
-                override fun onRemoveStream(p0: MediaStream?) {}
-                override fun onDataChannel(p0: DataChannel?) {}
-                override fun onRenegotiationNeeded() {}
-            })
 
-            val clonedData = Intent(resultData)
-            videoCapturer = ScreenCapturerAndroid(clonedData, object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopScreenStreaming()
-                }
-            })
-
-            val (capW, capH) = getProportionalCaptureSize()
-            surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
-            videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
-            videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
-            videoCapturer?.startCapture(capW, capH, 15)
-
-            val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
-            videoTrack?.setEnabled(true)
-            peerConnection?.addTrack(videoTrack, listOf("SCREEN_STREAM"))
-
-            val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
-            peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
-                override fun onSetSuccess() {
-                    peerConnection?.createAnswer(object : SimpleSdpObserver() {
-                        override fun onCreateSuccess(answerSdp: SessionDescription?) {
-                            if (answerSdp != null) {
-                                peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
-                                val payload = mapOf(
-                                    "type" to "webrtc_answer",
-                                    "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
+                peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+                    override fun onIceCandidate(candidate: IceCandidate?) {
+                        if (candidate != null) {
+                            val map = mapOf(
+                                "type" to "ice_candidate",
+                                "candidate" to mapOf(
+                                    "sdpMid" to candidate.sdpMid,
+                                    "sdpMLineIndex" to candidate.sdpMLineIndex,
+                                    "candidate" to candidate.sdp
                                 )
-                                dbRef?.child("to_web")?.push()?.setValue(payload)
-                            }
+                            )
+                            dbRef?.child("to_web")?.push()?.setValue(map)
                         }
-                    }, MediaConstraints())
-                }
-            }, remoteDesc)
+                    }
+                    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                        updateNotification("WebRTC: ${state?.name}")
+                    }
+                    override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
+                    override fun onIceConnectionReceivingChange(p0: Boolean) {}
+                    override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
+                    override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
+                    override fun onAddStream(p0: MediaStream?) {}
+                    override fun onRemoveStream(p0: MediaStream?) {}
+                    override fun onDataChannel(p0: DataChannel?) {}
+                    override fun onRenegotiationNeeded() {}
+                })
 
-        } catch (e: Exception) {
-            updateNotification("Lỗi Video: ${e.message}")
+                val clonedData = Intent(resultData)
+                videoCapturer = ScreenCapturerAndroid(clonedData, object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        stopScreenStreaming()
+                    }
+                })
+
+                val (capW, capH) = getProportionalCaptureSize()
+                surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
+                videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
+                videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
+                videoCapturer?.startCapture(capW, capH, 15)
+
+                val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
+                videoTrack?.setEnabled(true)
+                peerConnection?.addTrack(videoTrack, listOf("SCREEN_STREAM"))
+
+                val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+                peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                            override fun onCreateSuccess(answerSdp: SessionDescription?) {
+                                if (answerSdp != null) {
+                                    peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
+                                    val payload = mapOf(
+                                        "type" to "webrtc_answer",
+                                        "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
+                                        "iceServers" to webIceList
+                                    )
+                                    dbRef?.child("to_web")?.push()?.setValue(payload)
+                                }
+                            }
+                        }, MediaConstraints())
+                    }
+                }, remoteDesc)
+
+            } catch (e: Exception) {
+                updateNotification("Lỗi Video: ${e.message}")
+            }
         }
     }
 
@@ -325,6 +392,7 @@ class RemoteControlService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         if (isRunning) stopEverything()
+        networkExecutor.shutdownNow()
         eglBase?.release()
     }
 
