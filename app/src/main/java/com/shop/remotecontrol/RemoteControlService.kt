@@ -29,7 +29,6 @@ class RemoteControlService : Service() {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
 
-        // Thông tin Cloudflare TURN của bạn
         private const val CF_TURN_TOKEN_ID = "6e9d5b5cb508a8d99b5f74705f3ae87d"
         private const val CF_TURN_API_TOKEN = "c59dd979a4d692bda6f78e85c77037275922a1abcff19f428948050abc2303b6"
     }
@@ -108,9 +107,8 @@ class RemoteControlService : Service() {
         return Pair(targetW, targetH)
     }
 
-    // Gọi API Cloudflare để lấy bộ ICE/TURN Servers mới nhất (hiệu lực 24h)
     private fun fetchCloudflareIceServers(): Pair<List<PeerConnection.IceServer>, List>> {
-        val rtcIceServers = mutableListOf(
+        val rtcIceServers = mutableListOf<PeerConnection.IceServer>(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
         )
         val webIceList = mutableListOf>(
@@ -153,12 +151,14 @@ class RemoteControlService : Service() {
                         urlList.add(urlsField)
                     }
 
-                    if (urlList.isNotEmpty()) {
-                        val builder = PeerConnection.IceServer.builder(urlList)
+                    for (singleUrl in urlList) {
+                        val builder = PeerConnection.IceServer.builder(singleUrl)
                         if (username.isNotEmpty()) builder.setUsername(username)
                         if (credential.isNotEmpty()) builder.setPassword(credential)
                         rtcIceServers.add(builder.createIceServer())
+                    }
 
+                    if (urlList.isNotEmpty()) {
                         val webMap = mutableMapOf<String, Any>("urls" to urlList)
                         if (username.isNotEmpty()) webMap["username"] = username
                         if (credential.isNotEmpty()) webMap["credential"] = credential
@@ -289,7 +289,6 @@ class RemoteControlService : Service() {
 
         updateNotification("Đang xin khóa TURN Cloudflare...")
 
-        // Chạy luồng mạng nền để xin credentials từ Cloudflare trước khi dựng WebRTC
         networkExecutor.execute {
             try {
                 val (rtcIceServers, webIceList) = fetchCloudflareIceServers()
