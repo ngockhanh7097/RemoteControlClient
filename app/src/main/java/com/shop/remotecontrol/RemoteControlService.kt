@@ -1,0 +1,293 @@
+package com.shop.remotecontrol
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjection
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
+import com.google.firebase.database.*
+import org.webrtc.*
+
+class RemoteControlService : Service() {
+
+    companion object {
+        var isRunning = false
+        const val CHANNEL_ID = "RemoteControlChannel"
+        const val ACTION_START = "ACTION_START"
+        const val ACTION_STOP = "ACTION_STOP"
+    }
+
+    private var dbRef: DatabaseReference? = null
+    private var commandListener: ChildEventListener? = null
+
+    private var peerConnectionFactory: PeerConnectionFactory? = null
+    private var peerConnection: PeerConnection? = null
+    private var videoCapturer: VideoCapturer? = null
+    private var videoSource: VideoSource? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var eglBase: EglBase? = null
+
+    private var resultCode: Int = Activity.RESULT_CANCELED
+    private var resultData: Intent? = null
+    private var deviceId: String = ""
+    private var deviceName: String = ""
+    private var secretToken: String = ""
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        initWebRTC()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopEverything()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_START && !isRunning) {
+            resultCode = intent.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED)
+            resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra("DATA", Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra("DATA")
+            }
+            deviceId = intent.getStringExtra("DEVICE_ID") ?: "Android_Device"
+            deviceName = intent.getStringExtra("DEVICE_NAME") ?: deviceId
+            secretToken = intent.getStringExtra("TOKEN") ?: ""
+
+            startForeground(101, buildNotification("Đang chờ lệnh điều khiển ($deviceName)..."))
+            isRunning = true
+            connectFirebase()
+        }
+
+        return START_STICKY
+    }
+
+    private fun connectFirebase() {
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            val options = FirebaseOptions.Builder()
+                .setApiKey("AIzaSyDJb55QFkChNZSyLu6r9L1v55tcYExpAA4")
+                .setApplicationId("1:121734500242:android:9100c6e8416f3aba303b4b")
+                .setDatabaseUrl("https://app-shop-weplay-default-rtdb.asia-southeast1.firebasedatabase.app")
+                .setProjectId("app-shop-weplay")
+                .build()
+            FirebaseApp.initializeApp(this, options)
+        }
+
+        val database = FirebaseDatabase.getInstance("https://app-shop-weplay-default-rtdb.asia-southeast1.firebasedatabase.app")
+        dbRef = database.getReference("remote_control/$secretToken/devices/$deviceId")
+
+        dbRef?.child("name")?.setValue(deviceName)
+        dbRef?.child("online")?.setValue(true)
+        dbRef?.child("online")?.onDisconnect()?.setValue(false)
+
+        commandListener = object : ChildEventListener {
+            override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
+                val type = snapshot.child("type").getValue(String::class.java) ?: ""
+                when (type) {
+                    "webrtc_offer" -> {
+                        val sdpStr = snapshot.child("sdp").child("sdp").getValue(String::class.java)
+                        if (sdpStr != null) startScreenStreaming(sdpStr)
+                    }
+                    "ice_candidate" -> {
+                        val candMap = snapshot.child("candidate")
+                        val sdpMid = candMap.child("sdpMid").getValue(String::class.java)
+                        val sdpMLineIndex = candMap.child("sdpMLineIndex").getValue(Int::class.java) ?: 0
+                        val candidate = candMap.child("candidate").getValue(String::class.java)
+                        if (sdpMid != null && candidate != null) {
+                            peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+                        }
+                    }
+                    "stop_stream" -> stopScreenStreaming()
+                    "command" -> handleActionCommand(snapshot)
+                }
+                snapshot.ref.removeValue()
+            }
+
+            override fun onChildChanged(s: DataSnapshot, p: String?) {}
+            override fun onChildRemoved(s: DataSnapshot) {}
+            override fun onChildMoved(s: DataSnapshot, p: String?) {}
+            override fun onCancelled(e: DatabaseError) {}
+        }
+
+        dbRef?.child("to_phone")?.addChildEventListener(commandListener!!)
+    }
+
+    private fun handleActionCommand(snapshot: DataSnapshot) {
+        val action = snapshot.child("action").getValue(String::class.java) ?: return
+        val accService = RemoteAccessibilityService.instance
+
+        when (action) {
+            "WAKE_UP" -> wakeUpScreen()
+            "LOCK_SCREEN" -> accService?.lockDeviceScreen()
+            "BACK" -> accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            "HOME" -> accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+            "RECENTS" -> accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
+            "TAP" -> {
+                val x = snapshot.child("x").getValue(Double::class.java)?.toFloat() ?: 0.5f
+                val y = snapshot.child("y").getValue(Double::class.java)?.toFloat() ?: 0.5f
+                val dur = snapshot.child("duration").getValue(Long::class.java) ?: 60L
+                accService?.performTap(x, y, dur)
+            }
+            "SWIPE" -> {
+                val x1 = snapshot.child("startX").getValue(Double::class.java)?.toFloat() ?: 0.5f
+                val y1 = snapshot.child("startY").getValue(Double::class.java)?.toFloat() ?: 0.8f
+                val x2 = snapshot.child("endX").getValue(Double::class.java)?.toFloat() ?: 0.5f
+                val y2 = snapshot.child("endY").getValue(Double::class.java)?.toFloat() ?: 0.2f
+                val dur = snapshot.child("duration").getValue(Long::class.java) ?: 250L
+                accService?.performSwipe(x1, y1, x2, y2, dur)
+            }
+            "INPUT_TEXT" -> {
+                val text = snapshot.child("text").getValue(String::class.java) ?: ""
+                accService?.inputText(text)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeUpScreen() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "RemoteControl:WakeUpTag"
+        )
+        wakeLock.acquire(5000L)
+    }
+
+    private fun initWebRTC() {
+        eglBase = EglBase.create()
+        val initOptions = PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions()
+        PeerConnectionFactory.initialize(initOptions)
+
+        val encoderFactory = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, true)
+        val decoderFactory = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
+        peerConnectionFactory = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(encoderFactory)
+            .setVideoDecoderFactory(decoderFactory)
+            .createPeerConnectionFactory()
+    }
+
+    private fun startScreenStreaming(offerSdp: String) {
+        stopScreenStreaming()
+        if (resultData == null) return
+
+        val iceServers = listOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+        )
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers)
+
+        peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                if (candidate != null) {
+                    val map = mapOf(
+                        "type" to "ice_candidate",
+                        "candidate" to mapOf(
+                            "sdpMid" to candidate.sdpMid,
+                            "sdpMLineIndex" to candidate.sdpMLineIndex,
+                            "candidate" to candidate.sdp
+                        )
+                    )
+                    dbRef?.child("to_web")?.push()?.setValue(map)
+                }
+            }
+            override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
+            override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
+            override fun onIceConnectionReceivingChange(p0: Boolean) {}
+            override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
+            override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
+            override fun onAddStream(p0: MediaStream?) {}
+            override fun onRemoveStream(p0: MediaStream?) {}
+            override fun onDataChannel(p0: DataChannel?) {}
+            override fun onRenegotiationNeeded() {}
+        })
+
+        videoCapturer = ScreenCapturerAndroid(resultData, object : MediaProjection.Callback() {})
+        surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
+        videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
+        videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
+        videoCapturer?.startCapture(540, 960, 15)
+
+        val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
+        peerConnection?.addTrack(videoTrack)
+
+        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+        peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+                peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                    override fun onCreateSuccess(answerSdp: SessionDescription?) {
+                        if (answerSdp != null) {
+                            peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
+                            val payload = mapOf(
+                                "type" to "webrtc_answer",
+                                "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
+                            )
+                            dbRef?.child("to_web")?.push()?.setValue(payload)
+                        }
+                    }
+                }, MediaConstraints())
+            }
+        }, remoteDesc)
+    }
+
+    private fun stopScreenStreaming() {
+        try {
+            videoCapturer?.stopCapture()
+            videoCapturer?.dispose()
+            videoSource?.dispose()
+            surfaceTextureHelper?.dispose()
+            peerConnection?.close()
+        } catch (_: Exception) {}
+        videoCapturer = null
+        peerConnection = null
+    }
+
+    private fun stopEverything() {
+        isRunning = false
+        stopScreenStreaming()
+        commandListener?.let { dbRef?.child("to_phone")?.removeEventListener(it) }
+        dbRef?.child("online")?.setValue(false)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (isRunning) stopEverything()
+        eglBase?.release()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL_ID, "Remote Control Service", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val stopIntent = Intent(this, RemoteControlService::class.java).apply { action = ACTION_STOP }
+        val stopPending = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Điều khiển từ xa đang bật")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt ngay", stopPending)
+            .build()
+    }
+
+    open class SimpleSdpObserver : SdpObserver {
+        override fun onCreateSuccess(p0: SessionDescription?) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(p0: String?) {}
+        override fun onSetFailure(p0: String?) {}
+    }
+}
