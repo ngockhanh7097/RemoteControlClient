@@ -48,6 +48,7 @@ class RemoteControlService : Service() {
     private var videoSource: VideoSource? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var eglBase: EglBase? = null
+    private var cachedIceResult: IceConfigResult? = null
 
     private var resultCode: Int = Activity.RESULT_CANCELED
     private var resultData: Intent? = null
@@ -172,10 +173,12 @@ class RemoteControlService : Service() {
             }
             conn.disconnect()
         } catch (e: Exception) {
-            updateNotification("Lỗi lấy TURN Cloudflare: ${e.message}")
+            updateNotification("Lỗi lấy khóa mạng: ${e.message}")
         }
 
-        return IceConfigResult(rtcIceServers, webIceArray.toString())
+        val result = IceConfigResult(rtcIceServers, webIceArray.toString())
+        cachedIceResult = result
+        return result
     }
 
     private fun connectFirebase() {
@@ -200,6 +203,16 @@ class RemoteControlService : Service() {
             override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
                 val type = snapshot.child("type").getValue(String::class.java) ?: ""
                 when (type) {
+                    "request_turn" -> {
+                        networkExecutor.execute {
+                            val iceResult = fetchCloudflareIceServers()
+                            val payload = mapOf(
+                                "type" to "turn_ready",
+                                "iceServersJson" to iceResult.webServersJson
+                            )
+                            dbRef?.child("to_web")?.push()?.setValue(payload)
+                        }
+                    }
                     "webrtc_offer" -> {
                         val sdpStr = snapshot.child("sdp").child("sdp").getValue(String::class.java)
                         if (sdpStr != null) startScreenStreaming(sdpStr)
@@ -291,12 +304,10 @@ class RemoteControlService : Service() {
             return
         }
 
-        updateNotification("Đang xin khóa TURN Cloudflare...")
-
         networkExecutor.execute {
             try {
-                val iceResult = fetchCloudflareIceServers()
-                updateNotification("Đang kết nối hình ảnh...")
+                val iceResult = cachedIceResult ?: fetchCloudflareIceServers()
+                updateNotification("Đang mở kết nối hình ảnh...")
 
                 val rtcConfig = PeerConnection.RTCConfiguration(iceResult.rtcServers).apply {
                     sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
@@ -355,8 +366,7 @@ class RemoteControlService : Service() {
                                     peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
                                     val payload = mapOf(
                                         "type" to "webrtc_answer",
-                                        "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
-                                        "iceServersJson" to iceResult.webServersJson
+                                        "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
                                     )
                                     dbRef?.child("to_web")?.push()?.setValue(payload)
                                 }
