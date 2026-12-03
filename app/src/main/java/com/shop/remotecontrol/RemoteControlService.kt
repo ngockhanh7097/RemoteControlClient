@@ -33,6 +33,11 @@ class RemoteControlService : Service() {
         private const val CF_TURN_API_TOKEN = "c59dd979a4d692bda6f78e85c77037275922a1abcff19f428948050abc2303b6"
     }
 
+    data class IceConfigResult(
+        val rtcServers: List<PeerConnection.IceServer>,
+        val webServers: List>
+    )
+
     private var dbRef: DatabaseReference? = null
     private var commandListener: ChildEventListener? = null
     private val networkExecutor = Executors.newSingleThreadExecutor()
@@ -107,13 +112,12 @@ class RemoteControlService : Service() {
         return Pair(targetW, targetH)
     }
 
-    private fun fetchCloudflareIceServers(): Pair<List<PeerConnection.IceServer>, List>> {
-        val rtcIceServers = mutableListOf<PeerConnection.IceServer>(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
-        )
-        val webIceList = mutableListOf>(
-            mapOf("urls" to "stun:stun.l.google.com:19302")
-        )
+    private fun fetchCloudflareIceServers(): IceConfigResult {
+        val rtcIceServers = ArrayList<PeerConnection.IceServer>()
+        rtcIceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
+
+        val webIceList = ArrayList>()
+        webIceList.add(mapOf("urls" to "stun:stun.l.google.com:19302"))
 
         try {
             val url = URL("https://rtc.live.cloudflare.com/v1/turn/keys/$CF_TURN_TOKEN_ID/credentials/generate-ice-servers")
@@ -142,7 +146,7 @@ class RemoteControlService : Service() {
                     val credential = item.optString("credential", "")
                     val urlsField = item.opt("urls")
 
-                    val urlList = mutableListOf<String>()
+                    val urlList = ArrayList<String>()
                     if (urlsField is JSONArray) {
                         for (j in 0 until urlsField.length()) {
                             urlList.add(urlsField.getString(j))
@@ -159,7 +163,8 @@ class RemoteControlService : Service() {
                     }
 
                     if (urlList.isNotEmpty()) {
-                        val webMap = mutableMapOf<String, Any>("urls" to urlList)
+                        val webMap = HashMap<String, Any>()
+                        webMap["urls"] = urlList
                         if (username.isNotEmpty()) webMap["username"] = username
                         if (credential.isNotEmpty()) webMap["credential"] = credential
                         webIceList.add(webMap)
@@ -171,7 +176,7 @@ class RemoteControlService : Service() {
             updateNotification("Lỗi lấy TURN Cloudflare: ${e.message}")
         }
 
-        return Pair(rtcIceServers, webIceList)
+        return IceConfigResult(rtcIceServers, webIceList)
     }
 
     private fun connectFirebase() {
@@ -291,10 +296,10 @@ class RemoteControlService : Service() {
 
         networkExecutor.execute {
             try {
-                val (rtcIceServers, webIceList) = fetchCloudflareIceServers()
+                val iceResult = fetchCloudflareIceServers()
                 updateNotification("Đang kết nối hình ảnh...")
 
-                val rtcConfig = PeerConnection.RTCConfiguration(rtcIceServers).apply {
+                val rtcConfig = PeerConnection.RTCConfiguration(iceResult.rtcServers).apply {
                     sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 }
 
@@ -352,7 +357,7 @@ class RemoteControlService : Service() {
                                     val payload = mapOf(
                                         "type" to "webrtc_answer",
                                         "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
-                                        "iceServers" to webIceList
+                                        "iceServers" to iceResult.webServers
                                     )
                                     dbRef?.child("to_web")?.push()?.setValue(payload)
                                 }
