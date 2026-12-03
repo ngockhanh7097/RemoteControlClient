@@ -64,12 +64,17 @@ class RemoteControlService : Service() {
             deviceName = intent.getStringExtra("DEVICE_NAME") ?: deviceId
             secretToken = intent.getStringExtra("TOKEN") ?: ""
 
-            startForeground(101, buildNotification("Đang chờ lệnh điều khiển ($deviceName)..."))
+            startForeground(101, buildNotification("Sẵn sàng ($deviceName)"))
             isRunning = true
             connectFirebase()
         }
 
         return START_STICKY
+    }
+
+    private fun updateNotification(msg: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(101, buildNotification(msg))
     }
 
     private fun connectFirebase() {
@@ -165,10 +170,12 @@ class RemoteControlService : Service() {
 
     private fun initWebRTC() {
         eglBase = EglBase.create()
-        val initOptions = PeerConnectionFactory.InitializationOptions.builder(this).createInitializationOptions()
+        val initOptions = PeerConnectionFactory.InitializationOptions.builder(this)
+            .setEnableInternalTracer(false)
+            .createInitializationOptions()
         PeerConnectionFactory.initialize(initOptions)
 
-        val encoderFactory = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, true)
+        val encoderFactory = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, false)
         val decoderFactory = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
         peerConnectionFactory = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoderFactory)
@@ -178,64 +185,97 @@ class RemoteControlService : Service() {
 
     private fun startScreenStreaming(offerSdp: String) {
         stopScreenStreaming()
-        if (resultData == null) return
+        if (resultData == null) {
+            updateNotification("Lỗi: Mất quyền quay màn hình!")
+            return
+        }
 
-        val iceServers = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
-        )
-        val rtcConfig = PeerConnection.RTCConfiguration(iceServers)
+        try {
+            updateNotification("Đang kết nối hình ảnh...")
 
-        peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
-            override fun onIceCandidate(candidate: IceCandidate?) {
-                if (candidate != null) {
-                    val map = mapOf(
-                        "type" to "ice_candidate",
-                        "candidate" to mapOf(
-                            "sdpMid" to candidate.sdpMid,
-                            "sdpMLineIndex" to candidate.sdpMLineIndex,
-                            "candidate" to candidate.sdp
-                        )
-                    )
-                    dbRef?.child("to_web")?.push()?.setValue(map)
-                }
+            val iceServers = listOf(
+                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer()
+            )
+            val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             }
-            override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
-            override fun onIceConnectionReceivingChange(p0: Boolean) {}
-            override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
-            override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
-            override fun onAddStream(p0: MediaStream?) {}
-            override fun onRemoveStream(p0: MediaStream?) {}
-            override fun onDataChannel(p0: DataChannel?) {}
-            override fun onRenegotiationNeeded() {}
-        })
 
-        videoCapturer = ScreenCapturerAndroid(resultData, object : MediaProjection.Callback() {})
-        surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
-        videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
-        videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
-        videoCapturer?.startCapture(540, 960, 15)
-
-        val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
-        peerConnection?.addTrack(videoTrack)
-
-        val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
-        peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() {
-                peerConnection?.createAnswer(object : SimpleSdpObserver() {
-                    override fun onCreateSuccess(answerSdp: SessionDescription?) {
-                        if (answerSdp != null) {
-                            peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
-                            val payload = mapOf(
-                                "type" to "webrtc_answer",
-                                "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
+            peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    if (candidate != null) {
+                        val map = mapOf(
+                            "type" to "ice_candidate",
+                            "candidate" to mapOf(
+                                "sdpMid" to candidate.sdpMid,
+                                "sdpMLineIndex" to candidate.sdpMLineIndex,
+                                "candidate" to candidate.sdp
                             )
-                            dbRef?.child("to_web")?.push()?.setValue(payload)
-                        }
+                        )
+                        dbRef?.child("to_web")?.push()?.setValue(map)
                     }
-                }, MediaConstraints())
-            }
-        }, remoteDesc)
+                }
+                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                    updateNotification("WebRTC: ${state?.name}")
+                }
+                override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
+                override fun onIceConnectionReceivingChange(p0: Boolean) {}
+                override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
+                override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
+                override fun onAddStream(p0: MediaStream?) {}
+                override fun onRemoveStream(p0: MediaStream?) {}
+                override fun onDataChannel(p0: DataChannel?) {}
+                override fun onRenegotiationNeeded() {}
+            })
+
+            val clonedData = Intent(resultData)
+            videoCapturer = ScreenCapturerAndroid(clonedData, object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopScreenStreaming()
+                }
+            })
+
+            surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
+            videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
+            videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
+            videoCapturer?.startCapture(540, 960, 15)
+
+            val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
+            videoTrack?.setEnabled(true)
+            peerConnection?.addTrack(videoTrack, listOf("SCREEN_STREAM"))
+
+            val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+            peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+                override fun onSetSuccess() {
+                    peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                        override fun onCreateSuccess(answerSdp: SessionDescription?) {
+                            if (answerSdp != null) {
+                                peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
+                                val payload = mapOf(
+                                    "type" to "webrtc_answer",
+                                    "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
+                                )
+                                dbRef?.child("to_web")?.push()?.setValue(payload)
+                            }
+                        }
+                    }, MediaConstraints())
+                }
+            }, remoteDesc)
+
+        } catch (e: Exception) {
+            updateNotification("Lỗi Video: ${e.message}")
+        }
     }
 
     private fun stopScreenStreaming() {
@@ -277,7 +317,7 @@ class RemoteControlService : Service() {
         val stopPending = PendingIntent.getService(this, 0, stopIntent, PendingIntent.FLAG_IMMUTABLE)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("Điều khiển từ xa đang bật")
+            .setContentTitle("Điều khiển từ xa ($deviceName)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Tắt ngay", stopPending)
