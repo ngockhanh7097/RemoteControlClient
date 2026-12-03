@@ -37,7 +37,8 @@ class RemoteControlService : Service() {
 
     class IceConfigResult(
         val rtcServers: ArrayList<PeerConnection.IceServer>,
-        val webServersJson: String
+        val webServersJson: String,
+        val statusMsg: String
     )
 
     private var dbRef: DatabaseReference? = null
@@ -129,6 +130,9 @@ class RemoteControlService : Service() {
         stunObj.put("urls", "stun:stun.l.google.com:19302")
         webIceArray.put(stunObj)
 
+        var statusMsg = "Chưa lấy được TURN"
+        var turnCount = 0
+
         try {
             val url = URL("https://rtc.live.cloudflare.com/v1/turn/keys/$CF_TURN_TOKEN_ID/credentials/generate-ice-servers")
             val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -145,7 +149,8 @@ class RemoteControlService : Service() {
                 writer.flush()
             }
 
-            if (conn.responseCode in 200..299) {
+            val code = conn.responseCode
+            if (code in 200..299) {
                 val responseText = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(responseText)
                 val iceArray = json.optJSONArray("iceServers") ?: JSONArray()
@@ -156,30 +161,51 @@ class RemoteControlService : Service() {
                     val credential = item.optString("credential", "")
                     val urlsField = item.opt("urls")
 
+                    val cleanWebUrls = JSONArray()
+
                     if (urlsField is JSONArray) {
                         for (j in 0 until urlsField.length()) {
                             val singleUrl = urlsField.getString(j)
-                            val builder = PeerConnection.IceServer.builder(singleUrl)
+                            // Bỏ qua turns:5349 để tránh lỗi TLS trên Android WebRTC SDK cũ
+                            if (!singleUrl.startsWith("turns:")) {
+                                val builder = PeerConnection.IceServer.builder(singleUrl)
+                                if (username.isNotEmpty()) builder.setUsername(username)
+                                if (credential.isNotEmpty()) builder.setPassword(credential)
+                                rtcIceServers.add(builder.createIceServer())
+                                cleanWebUrls.put(singleUrl)
+                                if (singleUrl.startsWith("turn:")) turnCount++
+                            }
+                        }
+                    } else if (urlsField is String) {
+                        if (!urlsField.startsWith("turns:")) {
+                            val builder = PeerConnection.IceServer.builder(urlsField)
                             if (username.isNotEmpty()) builder.setUsername(username)
                             if (credential.isNotEmpty()) builder.setPassword(credential)
                             rtcIceServers.add(builder.createIceServer())
+                            cleanWebUrls.put(urlsField)
+                            if (urlsField.startsWith("turn:")) turnCount++
                         }
-                    } else if (urlsField is String) {
-                        val builder = PeerConnection.IceServer.builder(urlsField)
-                        if (username.isNotEmpty()) builder.setUsername(username)
-                        if (credential.isNotEmpty()) builder.setPassword(credential)
-                        rtcIceServers.add(builder.createIceServer())
                     }
 
-                    webIceArray.put(item)
+                    if (cleanWebUrls.length() > 0) {
+                        val webObj = JSONObject()
+                        webObj.put("urls", cleanWebUrls)
+                        if (username.isNotEmpty()) webObj.put("username", username)
+                        if (credential.isNotEmpty()) webObj.put("credential", credential)
+                        webIceArray.put(webObj)
+                    }
                 }
+                statusMsg = "OK ($turnCount TURN)"
+            } else {
+                val errBody = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (_: Exception) { "" }
+                statusMsg = "Lỗi CF HTTP $code: $errBody"
             }
             conn.disconnect()
         } catch (e: Exception) {
-            updateNotification("Lỗi lấy khóa mạng: ${e.message}")
+            statusMsg = "Lỗi mạng CF: ${e.message}"
         }
 
-        val result = IceConfigResult(rtcIceServers, webIceArray.toString())
+        val result = IceConfigResult(rtcIceServers, webIceArray.toString(), statusMsg)
         cachedIceResult = result
         return result
     }
@@ -212,10 +238,11 @@ class RemoteControlService : Service() {
                             val iceResult = fetchCloudflareIceServers()
                             val payload = mapOf(
                                 "type" to "turn_ready",
-                                "iceServersJson" to iceResult.webServersJson
+                                "iceServersJson" to iceResult.webServersJson,
+                                "turnStatus" to iceResult.statusMsg
                             )
                             dbRef?.child("to_web")?.push()?.setValue(payload)
-                            updateNotification("2/4 Đã gửi khóa cho Web...")
+                            updateNotification("2/4 ${iceResult.statusMsg}")
                         }
                     }
                     "webrtc_offer" -> {
@@ -312,13 +339,14 @@ class RemoteControlService : Service() {
         networkExecutor.execute {
             val iceResult = cachedIceResult ?: fetchCloudflareIceServers()
 
-            // Chạy khởi tạo MediaProjection & WebRTC trên Main Thread để tránh bị treo trên Android mới
             mainHandler.post {
                 try {
-                    updateNotification("3/4 Đang dựng luồng hình ảnh...")
+                    updateNotification("3/4 Mở luồng (${iceResult.statusMsg})...")
 
                     val rtcConfig = PeerConnection.RTCConfiguration(iceResult.rtcServers).apply {
                         sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                        tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                        continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                     }
 
                     peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -336,7 +364,7 @@ class RemoteControlService : Service() {
                             }
                         }
                         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                            updateNotification("4/4 WebRTC: ${state?.name}")
+                            updateNotification("4/4 WebRTC: ${state?.name} (${iceResult.statusMsg})")
                         }
                         override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
                         override fun onIceConnectionReceivingChange(p0: Boolean) {}
