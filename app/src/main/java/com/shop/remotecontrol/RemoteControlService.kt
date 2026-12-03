@@ -33,9 +33,9 @@ class RemoteControlService : Service() {
         private const val CF_TURN_API_TOKEN = "c59dd979a4d692bda6f78e85c77037275922a1abcff19f428948050abc2303b6"
     }
 
-    data class IceConfigResult(
-        val rtcServers: List<PeerConnection.IceServer>,
-        val webServers: List>
+    class IceConfigResult(
+        val rtcServers: ArrayList<PeerConnection.IceServer>,
+        val webServersJson: String
     )
 
     private var dbRef: DatabaseReference? = null
@@ -94,30 +94,36 @@ class RemoteControlService : Service() {
         manager.notify(101, buildNotification(msg))
     }
 
-    private fun getProportionalCaptureSize(): Pair<Int, Int> {
+    private fun getProportionalCaptureSize(): IntArray {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val (realW, realH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        var realW = 1080
+        var realH = 2400
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.currentWindowMetrics.bounds
-            Pair(bounds.width(), bounds.height())
+            realW = bounds.width()
+            realH = bounds.height()
         } else {
             val metrics = DisplayMetrics()
             @Suppress("DEPRECATION")
             wm.defaultDisplay.getRealMetrics(metrics)
-            Pair(metrics.widthPixels, metrics.heightPixels)
+            realW = metrics.widthPixels
+            realH = metrics.heightPixels
         }
 
         val targetW = 540
         val rawTargetH = (targetW.toFloat() * realH / realW).toInt()
         val targetH = if (rawTargetH % 2 == 0) rawTargetH else rawTargetH + 1
-        return Pair(targetW, targetH)
+        return intArrayOf(targetW, targetH)
     }
 
     private fun fetchCloudflareIceServers(): IceConfigResult {
         val rtcIceServers = ArrayList<PeerConnection.IceServer>()
         rtcIceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
 
-        val webIceList = ArrayList>()
-        webIceList.add(mapOf("urls" to "stun:stun.l.google.com:19302"))
+        val webIceArray = JSONArray()
+        val stunObj = JSONObject()
+        stunObj.put("urls", "stun:stun.l.google.com:19302")
+        webIceArray.put(stunObj)
 
         try {
             val url = URL("https://rtc.live.cloudflare.com/v1/turn/keys/$CF_TURN_TOKEN_ID/credentials/generate-ice-servers")
@@ -146,29 +152,22 @@ class RemoteControlService : Service() {
                     val credential = item.optString("credential", "")
                     val urlsField = item.opt("urls")
 
-                    val urlList = ArrayList<String>()
                     if (urlsField is JSONArray) {
                         for (j in 0 until urlsField.length()) {
-                            urlList.add(urlsField.getString(j))
+                            val singleUrl = urlsField.getString(j)
+                            val builder = PeerConnection.IceServer.builder(singleUrl)
+                            if (username.isNotEmpty()) builder.setUsername(username)
+                            if (credential.isNotEmpty()) builder.setPassword(credential)
+                            rtcIceServers.add(builder.createIceServer())
                         }
                     } else if (urlsField is String) {
-                        urlList.add(urlsField)
-                    }
-
-                    for (singleUrl in urlList) {
-                        val builder = PeerConnection.IceServer.builder(singleUrl)
+                        val builder = PeerConnection.IceServer.builder(urlsField)
                         if (username.isNotEmpty()) builder.setUsername(username)
                         if (credential.isNotEmpty()) builder.setPassword(credential)
                         rtcIceServers.add(builder.createIceServer())
                     }
 
-                    if (urlList.isNotEmpty()) {
-                        val webMap = HashMap<String, Any>()
-                        webMap["urls"] = urlList
-                        if (username.isNotEmpty()) webMap["username"] = username
-                        if (credential.isNotEmpty()) webMap["credential"] = credential
-                        webIceList.add(webMap)
-                    }
+                    webIceArray.put(item)
                 }
             }
             conn.disconnect()
@@ -176,7 +175,7 @@ class RemoteControlService : Service() {
             updateNotification("Lỗi lấy TURN Cloudflare: ${e.message}")
         }
 
-        return IceConfigResult(rtcIceServers, webIceList)
+        return IceConfigResult(rtcIceServers, webIceArray.toString())
     }
 
     private fun connectFirebase() {
@@ -337,11 +336,11 @@ class RemoteControlService : Service() {
                     }
                 })
 
-                val (capW, capH) = getProportionalCaptureSize()
+                val capSize = getProportionalCaptureSize()
                 surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
                 videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
                 videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
-                videoCapturer?.startCapture(capW, capH, 15)
+                videoCapturer?.startCapture(capSize[0], capSize[1], 15)
 
                 val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
                 videoTrack?.setEnabled(true)
@@ -357,7 +356,7 @@ class RemoteControlService : Service() {
                                     val payload = mapOf(
                                         "type" to "webrtc_answer",
                                         "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
-                                        "iceServers" to iceResult.webServers
+                                        "iceServersJson" to iceResult.webServersJson
                                     )
                                     dbRef?.child("to_web")?.push()?.setValue(payload)
                                 }
