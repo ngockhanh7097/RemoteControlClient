@@ -37,8 +37,7 @@ class RemoteControlService : Service() {
 
     class IceConfigResult(
         val rtcServers: ArrayList<PeerConnection.IceServer>,
-        val webServersJson: String,
-        val statusMsg: String
+        val webServersJson: String
     )
 
     private var dbRef: DatabaseReference? = null
@@ -52,7 +51,6 @@ class RemoteControlService : Service() {
     private var videoSource: VideoSource? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var eglBase: EglBase? = null
-    private var cachedIceResult: IceConfigResult? = null
 
     private var resultCode: Int = Activity.RESULT_CANCELED
     private var resultData: Intent? = null
@@ -126,12 +124,6 @@ class RemoteControlService : Service() {
         rtcIceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
 
         val webIceArray = JSONArray()
-        val stunObj = JSONObject()
-        stunObj.put("urls", "stun:stun.l.google.com:19302")
-        webIceArray.put(stunObj)
-
-        var statusMsg = "Chưa lấy được TURN"
-        var turnCount = 0
 
         try {
             val url = URL("https://rtc.live.cloudflare.com/v1/turn/keys/$CF_TURN_TOKEN_ID/credentials/generate-ice-servers")
@@ -139,8 +131,8 @@ class RemoteControlService : Service() {
                 requestMethod = "POST"
                 setRequestProperty("Authorization", "Bearer $CF_TURN_API_TOKEN")
                 setRequestProperty("Content-Type", "application/json")
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 6000
+                readTimeout = 6000
                 doOutput = true
             }
 
@@ -149,8 +141,7 @@ class RemoteControlService : Service() {
                 writer.flush()
             }
 
-            val code = conn.responseCode
-            if (code in 200..299) {
+            if (conn.responseCode in 200..299) {
                 val responseText = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(responseText)
                 val iceArray = json.optJSONArray("iceServers") ?: JSONArray()
@@ -161,19 +152,14 @@ class RemoteControlService : Service() {
                     val credential = item.optString("credential", "")
                     val urlsField = item.opt("urls")
 
-                    val cleanWebUrls = JSONArray()
-
                     if (urlsField is JSONArray) {
                         for (j in 0 until urlsField.length()) {
                             val singleUrl = urlsField.getString(j)
-                            // Bỏ qua turns:5349 để tránh lỗi TLS trên Android WebRTC SDK cũ
                             if (!singleUrl.startsWith("turns:")) {
                                 val builder = PeerConnection.IceServer.builder(singleUrl)
                                 if (username.isNotEmpty()) builder.setUsername(username)
                                 if (credential.isNotEmpty()) builder.setPassword(credential)
                                 rtcIceServers.add(builder.createIceServer())
-                                cleanWebUrls.put(singleUrl)
-                                if (singleUrl.startsWith("turn:")) turnCount++
                             }
                         }
                     } else if (urlsField is String) {
@@ -182,32 +168,15 @@ class RemoteControlService : Service() {
                             if (username.isNotEmpty()) builder.setUsername(username)
                             if (credential.isNotEmpty()) builder.setPassword(credential)
                             rtcIceServers.add(builder.createIceServer())
-                            cleanWebUrls.put(urlsField)
-                            if (urlsField.startsWith("turn:")) turnCount++
                         }
                     }
-
-                    if (cleanWebUrls.length() > 0) {
-                        val webObj = JSONObject()
-                        webObj.put("urls", cleanWebUrls)
-                        if (username.isNotEmpty()) webObj.put("username", username)
-                        if (credential.isNotEmpty()) webObj.put("credential", credential)
-                        webIceArray.put(webObj)
-                    }
+                    webIceArray.put(item)
                 }
-                statusMsg = "OK ($turnCount TURN)"
-            } else {
-                val errBody = try { conn.errorStream?.bufferedReader()?.use { it.readText() } ?: "" } catch (_: Exception) { "" }
-                statusMsg = "Lỗi CF HTTP $code: $errBody"
             }
             conn.disconnect()
-        } catch (e: Exception) {
-            statusMsg = "Lỗi mạng CF: ${e.message}"
-        }
+        } catch (_: Exception) {}
 
-        val result = IceConfigResult(rtcIceServers, webIceArray.toString(), statusMsg)
-        cachedIceResult = result
-        return result
+        return IceConfigResult(rtcIceServers, webIceArray.toString())
     }
 
     private fun connectFirebase() {
@@ -232,19 +201,6 @@ class RemoteControlService : Service() {
             override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
                 val type = snapshot.child("type").getValue(String::class.java) ?: ""
                 when (type) {
-                    "request_turn" -> {
-                        updateNotification("1/4 Đang xin khóa Cloudflare...")
-                        networkExecutor.execute {
-                            val iceResult = fetchCloudflareIceServers()
-                            val payload = mapOf(
-                                "type" to "turn_ready",
-                                "iceServersJson" to iceResult.webServersJson,
-                                "turnStatus" to iceResult.statusMsg
-                            )
-                            dbRef?.child("to_web")?.push()?.setValue(payload)
-                            updateNotification("2/4 ${iceResult.statusMsg}")
-                        }
-                    }
                     "webrtc_offer" -> {
                         val sdpStr = snapshot.child("sdp").child("sdp").getValue(String::class.java)
                         if (sdpStr != null) startScreenStreaming(sdpStr)
@@ -336,17 +292,16 @@ class RemoteControlService : Service() {
             return
         }
 
+        updateNotification("Đang kết nối hình ảnh...")
+
         networkExecutor.execute {
-            val iceResult = cachedIceResult ?: fetchCloudflareIceServers()
+            val iceResult = fetchCloudflareIceServers()
 
             mainHandler.post {
                 try {
-                    updateNotification("3/4 Mở luồng (${iceResult.statusMsg})...")
-
                     val rtcConfig = PeerConnection.RTCConfiguration(iceResult.rtcServers).apply {
                         sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                         tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-                        continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                     }
 
                     peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -364,7 +319,7 @@ class RemoteControlService : Service() {
                             }
                         }
                         override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                            updateNotification("4/4 WebRTC: ${state?.name} (${iceResult.statusMsg})")
+                            updateNotification("WebRTC: ${state?.name}")
                         }
                         override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
                         override fun onIceConnectionReceivingChange(p0: Boolean) {}
@@ -402,7 +357,8 @@ class RemoteControlService : Service() {
                                         peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
                                         val payload = mapOf(
                                             "type" to "webrtc_answer",
-                                            "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description)
+                                            "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
+                                            "iceServersJson" to iceResult.webServersJson
                                         )
                                         dbRef?.child("to_web")?.push()?.setValue(payload)
                                     }
