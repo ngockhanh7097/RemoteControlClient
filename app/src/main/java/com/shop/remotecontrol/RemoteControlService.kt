@@ -7,6 +7,8 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -75,6 +77,26 @@ class RemoteControlService : Service() {
     private fun updateNotification(msg: String) {
         val manager = getSystemService(NotificationManager::class.java)
         manager.notify(101, buildNotification(msg))
+    }
+
+    // Tính độ phân giải quay màn hình giữ nguyên 100% tỷ lệ vật lý thực tế của từng máy
+    private fun getProportionalCaptureSize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val (realW, realH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            Pair(bounds.width(), bounds.height())
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            Pair(metrics.widthPixels, metrics.heightPixels)
+        }
+
+        val targetW = 540
+        // Tính chiều cao theo đúng tỷ lệ gốc và làm tròn thành số chẵn cho encoder H264/VP8
+        val rawTargetH = (targetW.toFloat() * realH / realW).toInt()
+        val targetH = if (rawTargetH % 2 == 0) rawTargetH else rawTargetH + 1
+        return Pair(targetW, targetH)
     }
 
     private fun connectFirebase() {
@@ -246,10 +268,11 @@ class RemoteControlService : Service() {
                 }
             })
 
+            val (capW, capH) = getProportionalCaptureSize()
             surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
             videoSource = peerConnectionFactory?.createVideoSource(videoCapturer!!.isScreencast)
             videoCapturer?.initialize(surfaceTextureHelper, this, videoSource!!.capturerObserver)
-            videoCapturer?.startCapture(540, 960, 15)
+            videoCapturer?.startCapture(capW, capH, 15)
 
             val videoTrack = peerConnectionFactory?.createVideoTrack("SCREEN_TRACK", videoSource)
             videoTrack?.setEnabled(true)
