@@ -2,9 +2,12 @@ package com.shop.remotecontrol
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -27,10 +30,24 @@ class RemoteAccessibilityService : AccessibilityService() {
         instance = null
     }
 
+    // Lấy kích thước vật lý thực tế của toàn bộ tấm nền màn hình (bao gồm cả thanh trạng thái & điều hướng)
+    private fun getRealScreenSize(): Pair<Int, Int> {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            Pair(bounds.width(), bounds.height())
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            Pair(metrics.widthPixels, metrics.heightPixels)
+        }
+    }
+
     fun performTap(normX: Float, normY: Float, duration: Long = 60L) {
-        val metrics = resources.displayMetrics
-        val x = normX * metrics.widthPixels
-        val y = normY * metrics.heightPixels
+        val (screenW, screenH) = getRealScreenSize()
+        val x = (normX * screenW).coerceIn(0f, (screenW - 1).toFloat())
+        val y = (normY * screenH).coerceIn(0f, (screenH - 1).toFloat())
 
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, duration)
@@ -39,11 +56,11 @@ class RemoteAccessibilityService : AccessibilityService() {
     }
 
     fun performSwipe(startX: Float, startY: Float, endX: Float, endY: Float, duration: Long = 250L) {
-        val metrics = resources.displayMetrics
-        val x1 = startX * metrics.widthPixels
-        val y1 = startY * metrics.heightPixels
-        val x2 = endX * metrics.widthPixels
-        val y2 = endY * metrics.heightPixels
+        val (screenW, screenH) = getRealScreenSize()
+        val x1 = (startX * screenW).coerceIn(0f, (screenW - 1).toFloat())
+        val y1 = (startY * screenH).coerceIn(0f, (screenH - 1).toFloat())
+        val x2 = (endX * screenW).coerceIn(0f, (screenW - 1).toFloat())
+        val y2 = (endY * screenH).coerceIn(0f, (screenH - 1).toFloat())
 
         val path = Path().apply {
             moveTo(x1, y1)
