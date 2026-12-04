@@ -52,6 +52,9 @@ class RemoteControlService : Service() {
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var eglBase: EglBase? = null
 
+    private val pendingRemoteCandidates = ArrayList<IceCandidate>()
+    private var isRemoteDescSet = false
+
     private var resultCode: Int = Activity.RESULT_CANCELED
     private var resultData: Intent? = null
     private var deviceId: String = ""
@@ -211,7 +214,14 @@ class RemoteControlService : Service() {
                         val sdpMLineIndex = candMap.child("sdpMLineIndex").getValue(Int::class.java) ?: 0
                         val candidate = candMap.child("candidate").getValue(String::class.java)
                         if (sdpMid != null && candidate != null) {
-                            peerConnection?.addIceCandidate(IceCandidate(sdpMid, sdpMLineIndex, candidate))
+                            val iceCand = IceCandidate(sdpMid, sdpMLineIndex, candidate)
+                            mainHandler.post {
+                                if (isRemoteDescSet && peerConnection != null) {
+                                    peerConnection?.addIceCandidate(iceCand)
+                                } else {
+                                    pendingRemoteCandidates.add(iceCand)
+                                }
+                            }
                         }
                     }
                     "stop_stream" -> stopScreenStreaming()
@@ -287,6 +297,9 @@ class RemoteControlService : Service() {
 
     private fun startScreenStreaming(offerSdp: String) {
         stopScreenStreaming()
+        isRemoteDescSet = false
+        pendingRemoteCandidates.clear()
+
         if (resultData == null) {
             updateNotification("Lỗi: Mất quyền quay màn hình!")
             return
@@ -302,6 +315,7 @@ class RemoteControlService : Service() {
                     val rtcConfig = PeerConnection.RTCConfiguration(iceResult.rtcServers).apply {
                         sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                         tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                        continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                     }
 
                     peerConnection = peerConnectionFactory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -351,19 +365,27 @@ class RemoteControlService : Service() {
                     val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
                     peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
                         override fun onSetSuccess() {
-                            peerConnection?.createAnswer(object : SimpleSdpObserver() {
-                                override fun onCreateSuccess(answerSdp: SessionDescription?) {
-                                    if (answerSdp != null) {
-                                        peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
-                                        val payload = mapOf(
-                                            "type" to "webrtc_answer",
-                                            "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
-                                            "iceServersJson" to iceResult.webServersJson
-                                        )
-                                        dbRef?.child("to_web")?.push()?.setValue(payload)
-                                    }
+                            mainHandler.post {
+                                isRemoteDescSet = true
+                                for (cand in pendingRemoteCandidates) {
+                                    peerConnection?.addIceCandidate(cand)
                                 }
-                            }, MediaConstraints())
+                                pendingRemoteCandidates.clear()
+
+                                peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                                    override fun onCreateSuccess(answerSdp: SessionDescription?) {
+                                        if (answerSdp != null) {
+                                            peerConnection?.setLocalDescription(SimpleSdpObserver(), answerSdp)
+                                            val payload = mapOf(
+                                                "type" to "webrtc_answer",
+                                                "sdp" to mapOf("type" to "answer", "sdp" to answerSdp.description),
+                                                "iceServersJson" to iceResult.webServersJson
+                                            )
+                                            dbRef?.child("to_web")?.push()?.setValue(payload)
+                                        }
+                                    }
+                                }, MediaConstraints())
+                            }
                         }
                     }, remoteDesc)
 
@@ -375,6 +397,8 @@ class RemoteControlService : Service() {
     }
 
     private fun stopScreenStreaming() {
+        isRemoteDescSet = false
+        pendingRemoteCandidates.clear()
         try {
             videoCapturer?.stopCapture()
             videoCapturer?.dispose()
