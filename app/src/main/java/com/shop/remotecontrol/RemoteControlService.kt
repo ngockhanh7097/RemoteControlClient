@@ -41,9 +41,14 @@ class RemoteControlService : Service() {
     )
 
     private var dbRef: DatabaseReference? = null
+    private var connectedRef: DatabaseReference? = null
+    private var connectionListener: ValueEventListener? = null
     private var commandListener: ChildEventListener? = null
     private val networkExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var lastTurnFetchTime: Long = 0L
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -61,6 +66,20 @@ class RemoteControlService : Service() {
     private var deviceId: String = ""
     private var deviceName: String = ""
     private var secretToken: String = ""
+
+    // Nhịp giữ kết nối và làm mới trạng thái mỗi 5 phút
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            if (isRunning) {
+                try {
+                    FirebaseDatabase.getInstance("https://app-shop-weplay-default-rtdb.asia-southeast1.firebasedatabase.app").goOnline()
+                    dbRef?.child("last_seen")?.setValue(ServerValue.TIMESTAMP)
+                    dbRef?.child("online")?.setValue(true)
+                } catch (_: Exception) {}
+                mainHandler.postDelayed(this, 5 * 60 * 1000L)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,12 +107,29 @@ class RemoteControlService : Service() {
             deviceName = intent.getStringExtra("DEVICE_NAME") ?: deviceId
             secretToken = intent.getStringExtra("TOKEN") ?: ""
 
+            acquireCpuWakeLock()
             startForeground(101, buildNotification("Sẵn sàng ($deviceName)"))
             isRunning = true
             connectFirebase()
+            mainHandler.postDelayed(heartbeatRunnable, 5 * 60 * 1000L)
         }
 
         return START_STICKY
+    }
+
+    private fun acquireCpuWakeLock() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RemoteControl:CpuKeepAlive")
+            cpuWakeLock?.setReferenceCounted(false)
+            cpuWakeLock?.acquire()
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseCpuWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Exception) {}
     }
 
     private fun updateNotification(msg: String) {
@@ -176,6 +212,7 @@ class RemoteControlService : Service() {
                     }
                     webIceArray.put(item)
                 }
+                lastTurnFetchTime = System.currentTimeMillis()
             }
             conn.disconnect()
         } catch (_: Exception) {}
@@ -183,6 +220,16 @@ class RemoteControlService : Service() {
         val res = IceConfigResult(rtcIceServers, webIceArray.toString())
         sharedIceResult = res
         return res
+    }
+
+    private fun refreshTurnIfNeeded(force: Boolean = false) {
+        val expired = (System.currentTimeMillis() - lastTurnFetchTime) > 12 * 60 * 60 * 1000L
+        if (force || sharedIceResult == null || expired) {
+            networkExecutor.execute {
+                val iceResult = fetchCloudflareIceServers()
+                dbRef?.child("shared_ice_json")?.setValue(iceResult.webServersJson)
+            }
+        }
     }
 
     private fun connectFirebase() {
@@ -198,27 +245,31 @@ class RemoteControlService : Service() {
 
         val database = FirebaseDatabase.getInstance("https://app-shop-weplay-default-rtdb.asia-southeast1.firebasedatabase.app")
         dbRef = database.getReference("remote_control/$secretToken/devices/$deviceId")
+        connectedRef = database.getReference(".info/connected")
 
-        dbRef?.child("name")?.setValue(deviceName)
-        dbRef?.child("online")?.setValue(true)
-        dbRef?.child("online")?.onDisconnect()?.setValue(false)
-
-        // Lấy sẵn bộ khóa TURN dùng chung và đẩy lên nhánh thiết bị ngay khi online
-        networkExecutor.execute {
-            val iceResult = fetchCloudflareIceServers()
-            dbRef?.child("shared_ice_json")?.setValue(iceResult.webServersJson)
+        // Tự động phục hồi trạng thái Online ngay khi rớt mạng/ngủ sâu và kết nối lại
+        connectionListener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val connected = snapshot.getValue(Boolean::class.java) ?: false
+                if (connected && isRunning) {
+                    dbRef?.child("name")?.setValue(deviceName)
+                    dbRef?.child("online")?.onDisconnect()?.setValue(false)
+                    dbRef?.child("online")?.setValue(true)
+                    refreshTurnIfNeeded(false)
+                    updateNotification("Đang hoạt động ($deviceName)")
+                } else if (isRunning) {
+                    updateNotification("Đang nối lại mạng ($deviceName)...")
+                }
+            }
+            override fun onCancelled(error: DatabaseError) {}
         }
+        connectedRef?.addValueEventListener(connectionListener!!)
 
         commandListener = object : ChildEventListener {
             override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
                 val type = snapshot.child("type").getValue(String::class.java) ?: ""
                 when (type) {
-                    "refresh_turn" -> {
-                        networkExecutor.execute {
-                            val iceResult = fetchCloudflareIceServers()
-                            dbRef?.child("shared_ice_json")?.setValue(iceResult.webServersJson)
-                        }
-                    }
+                    "refresh_turn" -> refreshTurnIfNeeded(true)
                     "webrtc_offer" -> {
                         val sdpStr = snapshot.child("sdp").child("sdp").getValue(String::class.java)
                         if (sdpStr != null) startScreenStreaming(sdpStr)
@@ -323,7 +374,8 @@ class RemoteControlService : Service() {
         updateNotification("Đang kết nối hình ảnh...")
 
         networkExecutor.execute {
-            val iceResult = sharedIceResult ?: fetchCloudflareIceServers()
+            val expired = (System.currentTimeMillis() - lastTurnFetchTime) > 12 * 60 * 60 * 1000L
+            val iceResult = if (sharedIceResult == null || expired) fetchCloudflareIceServers() else sharedIceResult!!
 
             mainHandler.post {
                 try {
@@ -426,9 +478,12 @@ class RemoteControlService : Service() {
 
     private fun stopEverything() {
         isRunning = false
+        mainHandler.removeCallbacks(heartbeatRunnable)
         stopScreenStreaming()
+        connectionListener?.let { connectedRef?.removeEventListener(it) }
         commandListener?.let { dbRef?.child("to_phone")?.removeEventListener(it) }
         dbRef?.child("online")?.setValue(false)
+        releaseCpuWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
