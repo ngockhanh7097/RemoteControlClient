@@ -1,87 +1,145 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#0F172A"
-    android:orientation="vertical"
-    android:padding="20dp">
+    android:padding="18dp">
 
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="20dp"
-        android:text="Điều Khiển Từ Xa (Client)"
-        android:textColor="#F8FAFC"
-        android:textSize="22sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Tên thiết bị (Hiển thị trên Web)"
-        android:textColor="#94A3B8"
-        android:textSize="13sp" />
-
-    <EditText
-        android:id="@+id/edtDeviceName"
-        android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="14dp"
-        android:background="#1E293B"
-        android:hint="Ví dụ: May_1_Shop"
-        android:paddingHorizontal="12dp"
-        android:textColor="#FFFFFF"
-        android:textColorHint="#64748B" />
-
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="Mã PIN / Token bảo mật"
-        android:textColor="#94A3B8"
-        android:textSize="13sp" />
-
-    <EditText
-        android:id="@+id/edtSecretToken"
-        android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:layout_marginTop="4dp"
-        android:layout_marginBottom="20dp"
-        android:background="#1E293B"
-        android:hint="Nhập mã trùng với trên Web"
-        android:paddingHorizontal="12dp"
-        android:text="MAT_KHAU_BI_MAT_CUA_BAN_123"
-        android:textColor="#FFFFFF"
-        android:textColorHint="#64748B" />
-
-    <Button
-        android:id="@+id/btnAccessibility"
-        android:layout_width="match_parent"
-        android:layout_height="50dp"
-        android:layout_marginBottom="16dp"
-        android:backgroundTint="#334155"
-        android:text="Kiểm tra quyền Trợ Năng (Chạm/Tắt màn)"
-        android:textAllCaps="false"
-        android:textColor="#FFFFFF" />
-
-    <Button
-        android:id="@+id/btnToggleService"
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:backgroundTint="#059669"
-        android:text="▶ BẬT ĐIỀU KHIỂN TỪ XA"
-        android:textColor="#FFFFFF"
-        android:textSize="16sp"
-        android:textStyle="bold" />
-
-    <TextView
-        android:id="@+id/tvStatus"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="center"
-        android:text="Trạng thái: Đang tắt"
-        android:textColor="#94A3B8"
-        android:textSize="14sp" />
+        android:orientation="vertical">
 
-</LinearLayout>
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Điều Khiển Từ Xa (Client)"
+            android:textColor="#FFFFFF"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="14dp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Tên thiết bị (Hiển thị trên Web)"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etDeviceName"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="#1E293B"
+            android:textColor="#FFFFFF"
+            android:paddingHorizontal="12dp"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="12dp"
+            android:singleLine="true" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mã PIN / Token bảo mật"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etSecretToken"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:background="#1E293B"
+            android:textColor="#FFFFFF"
+            android:paddingHorizontal="12dp"
+            android:text="MAT_KHAU_BI_MAT_CUA_BAN_123"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="14dp"
+            android:singleLine="true" />
+
+        <Button
+            android:id="@+id/btnAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:text="1. Bật Quyền Trợ Năng (Accessibility)"
+            android:backgroundTint="#334155"
+            android:textColor="#FFFFFF"
+            android:layout_marginBottom="10dp" />
+
+        <Button
+            android:id="@+id/btnToggleService"
+            android:layout_width="match_parent"
+            android:layout_height="50dp"
+            android:text="▶ BẬT ĐIỀU KHIỂN TỪ XA"
+            android:backgroundTint="#059669"
+            android:textColor="#FFFFFF"
+            android:textStyle="bold"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Trạng thái: Đang tắt"
+            android:textColor="#94A3B8"
+            android:gravity="center"
+            android:layout_marginTop="8dp"
+            android:layout_marginBottom="20dp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="#334155"
+            android:layout_marginBottom="18dp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="⚡ Auto Click &amp; Hẹn Giờ Trên Máy"
+            android:textColor="#FFFFFF"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="10dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="14dp">
+
+            <Button
+                android:id="@+id/btnOpenFloatingMacro"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:text="🎯 Mở Thanh Auto Click"
+                android:backgroundTint="#2563EB"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold"
+                android:layout_marginEnd="6dp" />
+
+            <Button
+                android:id="@+id/btnStopAllMacro"
+                android:layout_width="110dp"
+                android:layout_height="48dp"
+                android:text="⏹ Dừng chạy"
+                android:backgroundTint="#DC2626"
+                android:textColor="#FFFFFF"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Danh sách kịch bản đã lưu (Chạm để chạy / chỉnh sửa):"
+            android:textColor="#94A3B8"
+            android:textSize="13sp"
+            android:layout_marginBottom="8dp" />
+
+        <LinearLayout
+            android:id="@+id/layoutSavedMacros"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+    </LinearLayout>
+</ScrollView>
