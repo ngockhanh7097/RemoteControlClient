@@ -2,11 +2,14 @@ package com.shop.remotecontrol
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -38,7 +41,20 @@ class RemoteAccessibilityService : AccessibilityService() {
         if (instance == this) instance = null
     }
 
-    // Thực thi kịch bản Auto Click đã lưu theo số vòng lặp
+    // Lấy chính xác kích thước màn hình vật lý (khớp với MediaProjection)
+    private fun getRealScreenSize(): IntArray {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            intArrayOf(bounds.width(), bounds.height())
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            intArrayOf(metrics.widthPixels, metrics.heightPixels)
+        }
+    }
+
     fun runMacroScript(script: MacroScript) {
         if (script.steps.isEmpty()) return
         stopMacroScript()
@@ -65,7 +81,6 @@ class RemoteAccessibilityService : AccessibilityService() {
     ) {
         if (!isMacroRunning || token != macroToken) return
 
-        // Kiểm tra hoàn thành 1 vòng lặp
         if (stepIndex >= script.steps.size) {
             val nextLoop = completedLoops + 1
             if (script.loopCount > 0 && nextLoop >= script.loopCount) {
@@ -76,7 +91,6 @@ class RemoteAccessibilityService : AccessibilityService() {
                 }
                 return
             }
-            // Tiếp tục vòng lặp kế tiếp
             executeStepRecursive(script, 0, nextLoop, token)
             return
         }
@@ -113,19 +127,19 @@ class RemoteAccessibilityService : AccessibilityService() {
         dispatchGesture(gesture, null, null)
     }
 
-    // Các hàm điều khiển từ xa theo tọa độ tương đối (0.0 - 1.0)
+    // Điều khiển từ xa theo tọa độ tương đối (0.0 - 1.0) trên toàn màn hình vật lý
     fun performTap(normX: Float, normY: Float, durationMs: Long = 60L) {
-        val dm = resources.displayMetrics
-        performAbsoluteTap(normX * dm.widthPixels, normY * dm.heightPixels, durationMs)
+        val realSize = getRealScreenSize()
+        performAbsoluteTap(normX * realSize[0], normY * realSize[1], durationMs)
     }
 
     fun performSwipe(normX1: Float, normY1: Float, normX2: Float, normY2: Float, durationMs: Long = 250L) {
-        val dm = resources.displayMetrics
+        val realSize = getRealScreenSize()
         performAbsoluteSwipe(
-            normX1 * dm.widthPixels,
-            normY1 * dm.heightPixels,
-            normX2 * dm.widthPixels,
-            normY2 * dm.heightPixels,
+            normX1 * realSize[0],
+            normY1 * realSize[1],
+            normX2 * realSize[0],
+            normY2 * realSize[1],
             durationMs
         )
     }
