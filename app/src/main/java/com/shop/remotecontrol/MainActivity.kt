@@ -1,6 +1,8 @@
 package com.shop.remotecontrol
 
 import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -55,6 +57,24 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Vui lòng bật quyền Trợ Năng (Accessibility) trước!", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     return@setOnClickListener
+                }
+
+                // Kiểm tra và xin quyền Quản trị thiết bị nếu máy chạy dưới Android 9 (để khóa màn hình)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+                    val adminComponent = ComponentName(this, AdminReceiver::class.java)
+                    if (!dpm.isAdminActive(adminComponent)) {
+                        Toast.makeText(this, "Vui lòng kích hoạt quyền Tắt màn hình từ xa!", Toast.LENGTH_LONG).show()
+                        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+                            putExtra(
+                                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                                "Cần quyền này để tắt/khóa màn hình từ xa trên Android 7-8."
+                            )
+                        }
+                        startActivity(intent)
+                        return@setOnClickListener
+                    }
                 }
 
                 val name = binding.edtDeviceName.text.toString().trim()
