@@ -5,15 +5,19 @@ import android.content.pm.PackageManager
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import rikka.shizuku.Shizuku
+import java.io.BufferedReader
+import java.io.InputStreamReader
 
 object ShizukuShellHelper {
+
+    var lastError: String = ""
 
     fun isReady(): Boolean {
         return try {
             Shizuku.pingBinder() &&
-                Shizuku.getVersion() >= 11 &&
                 Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            lastError = "isReady: ${t.message}"
             false
         }
     }
@@ -25,16 +29,37 @@ object ShizukuShellHelper {
             ) {
                 Shizuku.requestPermission(requestCode)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun exec(command: String): Boolean {
-        if (!isReady()) return false
+        if (!isReady()) {
+            lastError = "Shizuku chưa sẵn sàng (ping=${try { Shizuku.pingBinder() } catch (_: Throwable) { false }})"
+            return false
+        }
         return try {
-            val process = Shizuku.newProcess(arrayOf("sh", "-c", command), null, null)
-            process.waitFor() == 0
-        } catch (e: Exception) {
-            e.printStackTrace()
+            // Gọi qua reflection để tương thích tuyệt đối cả Shizuku v11 và v12
+            val method = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            method.isAccessible = true
+            val process = method.invoke(null, arrayOf("sh", "-c", command), null, null) as Process
+
+            val errText = BufferedReader(InputStreamReader(process.errorStream)).readText().trim()
+            val exitCode = process.waitFor()
+            if (exitCode != 0 || errText.isNotEmpty()) {
+                lastError = "Exit=$exitCode: $errText"
+                false
+            } else {
+                lastError = "OK: $command"
+                true
+            }
+        } catch (t: Throwable) {
+            val cause = t.cause ?: t
+            lastError = "${cause.javaClass.simpleName}: ${cause.message}"
             false
         }
     }
@@ -47,18 +72,14 @@ object ShizukuShellHelper {
         return Pair(metrics.widthPixels, metrics.heightPixels)
     }
 
-    // Bật sáng màn hình vật lý
     fun wakeUpScreen(): Boolean = exec("input keyevent 224")
 
-    // Tắt hẳn màn hình vật lý (như bấm nút Nguồn)
     fun lockScreen(): Boolean = exec("input keyevent 223")
 
-    // Các phím điều hướng cơ bản
     fun pressBack(): Boolean = exec("input keyevent 4")
     fun pressHome(): Boolean = exec("input keyevent 3")
     fun pressRecents(): Boolean = exec("input keyevent 187")
 
-    // Chạm theo tọa độ chuẩn hóa (0.0 -> 1.0)
     fun performTap(context: Context, normX: Float, normY: Float): Boolean {
         val (w, h) = getScreenResolution(context)
         val px = (normX.coerceIn(0f, 1f) * w).toInt()
@@ -66,7 +87,6 @@ object ShizukuShellHelper {
         return exec("input tap $px $py")
     }
 
-    // Vuốt theo tọa độ chuẩn hóa (0.0 -> 1.0)
     fun performSwipe(
         context: Context,
         startX: Float,
@@ -83,7 +103,6 @@ object ShizukuShellHelper {
         return exec("input swipe $x1 $y1 $x2 $y2 $durationMs")
     }
 
-    // Nhập chữ tiếng Anh/số không dấu qua shell
     fun inputText(text: String): Boolean {
         if (text.isEmpty()) return true
         val escaped = text.replace(" ", "%s").replace("\"", "\\\"")
