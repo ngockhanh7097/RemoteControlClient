@@ -11,6 +11,7 @@ object ShizukuShellHelper {
     fun isReady(): Boolean {
         return try {
             Shizuku.pingBinder() &&
+                Shizuku.getVersion() >= 11 &&
                 Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         } catch (_: Exception) {
             false
