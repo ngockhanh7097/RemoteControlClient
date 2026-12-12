@@ -40,6 +40,6 @@ dependencies {
     implementation("io.github.webrtc-sdk:android:114.5735.02")
 
     // Shizuku API hỗ trợ Android 6.0.1 (API 23)
-    implementation("dev.rikka.shizuku:api:12.1.0")
-    implementation("dev.rikka.shizuku:provider:12.1.0")
+    implementation("dev.rikka.shizuku:api:11.1.1")
+    implementation("dev.rikka.shizuku:provider:11.1.1")
 }
