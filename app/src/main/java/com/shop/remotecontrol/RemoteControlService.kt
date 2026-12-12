@@ -313,34 +313,35 @@ class RemoteControlService : Service() {
     private fun handleActionCommand(snapshot: DataSnapshot) {
         val action = snapshot.child("action").getValue(String::class.java) ?: return
         val accService = RemoteAccessibilityService.instance
-        val useShizuku = Build.VERSION.SDK_INT < Build.VERSION_CODES.N && ShizukuShellHelper.isReady()
+        val isAndroid6 = Build.VERSION.SDK_INT < Build.VERSION_CODES.N
 
+        var ok = false
         when (action) {
             "WAKE_UP" -> {
-                if (useShizuku) ShizukuShellHelper.wakeUpScreen()
+                if (isAndroid6) ok = ShizukuShellHelper.wakeUpScreen()
                 wakeUpScreen()
             }
             "LOCK_SCREEN" -> {
-                if (useShizuku) ShizukuShellHelper.lockScreen()
+                if (isAndroid6) ok = ShizukuShellHelper.lockScreen()
                 else accService?.lockDeviceScreen()
             }
             "BACK" -> {
-                if (useShizuku) ShizukuShellHelper.pressBack()
+                if (isAndroid6) ok = ShizukuShellHelper.pressBack()
                 else accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             }
             "HOME" -> {
-                if (useShizuku) ShizukuShellHelper.pressHome()
+                if (isAndroid6) ok = ShizukuShellHelper.pressHome()
                 else accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
             }
             "RECENTS" -> {
-                if (useShizuku) ShizukuShellHelper.pressRecents()
+                if (isAndroid6) ok = ShizukuShellHelper.pressRecents()
                 else accService?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS)
             }
             "TAP" -> {
                 val x = snapshot.child("x").getValue(Double::class.java)?.toFloat() ?: 0.5f
                 val y = snapshot.child("y").getValue(Double::class.java)?.toFloat() ?: 0.5f
                 val dur = snapshot.child("duration").getValue(Long::class.java) ?: 60L
-                if (useShizuku) ShizukuShellHelper.performTap(this, x, y)
+                if (isAndroid6) ok = ShizukuShellHelper.performTap(this, x, y)
                 else accService?.performTap(x, y, dur)
             }
             "SWIPE" -> {
@@ -349,18 +350,21 @@ class RemoteControlService : Service() {
                 val x2 = snapshot.child("endX").getValue(Double::class.java)?.toFloat() ?: 0.5f
                 val y2 = snapshot.child("endY").getValue(Double::class.java)?.toFloat() ?: 0.2f
                 val dur = snapshot.child("duration").getValue(Long::class.java) ?: 250L
-                if (useShizuku) ShizukuShellHelper.performSwipe(this, x1, y1, x2, y2, dur)
+                if (isAndroid6) ok = ShizukuShellHelper.performSwipe(this, x1, y1, x2, y2, dur)
                 else accService?.performSwipe(x1, y1, x2, y2, dur)
             }
             "INPUT_TEXT" -> {
                 val text = snapshot.child("text").getValue(String::class.java) ?: ""
-                if (useShizuku) {
-                    if (accService != null) accService.inputText(text)
-                    else ShizukuShellHelper.inputText(text)
+                if (isAndroid6) {
+                    ok = ShizukuShellHelper.inputText(text)
                 } else {
                     accService?.inputText(text)
                 }
             }
+        }
+
+        if (isAndroid6) {
+            updateNotification("[$action] ${ShizukuShellHelper.lastError}")
         }
     }
 
