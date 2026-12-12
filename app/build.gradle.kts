@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         applicationId = "com.shop.remotecontrol"
-        minSdk = 24
+        minSdk = 23
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
@@ -38,4 +38,8 @@ dependencies {
 
     // WebRTC SDK
     implementation("io.github.webrtc-sdk:android:114.5735.02")
+
+    // Shizuku API hỗ trợ Android 6.0.1 (API 23)
+    implementation("dev.rikka.shizuku:api:12.1.0")
+    implementation("dev.rikka.shizuku:provider:12.1.0")
 }
